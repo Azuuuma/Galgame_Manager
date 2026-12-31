@@ -1,0 +1,17 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=Visual Novel Manager
+Name[zh_CN]=Galgame 管理器
+Name[zh]=Galgame 管理器
+Name[ja]=Galgame マネージャー
+Comment=SteamOS & Linux visual novel manager and installer
+Comment[zh_CN]=双击启动 Galgame 管理器
+Comment[zh]=双击启动 Galgame 管理器
+Comment[ja]=SteamOS / Linux 向け Galgame 管理＆インストーラー
+Exec=python3 -c "import os,sys,urllib.parse;p=sys.argv[1];p=urllib.parse.unquote(p[16:] if p.startswith('file://localhost/') else p[7:]) if p.startswith('file://') else p;os.execvp('bash',['bash',os.path.join(os.path.dirname(p),'launch.sh')])" %k
+Icon=media-optical
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true
+StartupWMClass=Galgame_Manager

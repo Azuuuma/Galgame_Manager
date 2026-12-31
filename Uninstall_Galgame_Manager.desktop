@@ -1,0 +1,16 @@
+#!/usr/bin/env xdg-open
+[Desktop Entry]
+Type=Application
+Name=Uninstall Visual Novel Manager
+Name[zh_CN]=卸载 Galgame 管理器
+Name[zh]=卸载 Galgame 管理器
+Name[ja]=Galgame マネージャーをアンインストール
+Comment=Uninstall Visual Novel Manager (keeps installed games)
+Comment[zh_CN]=双击卸载 Galgame 管理器（不删除已安装的游戏）
+Comment[zh]=双击卸载 Galgame 管理器（不删除已安装的游戏）
+Comment[ja]=Galgame マネージャーをアンインストール（ゲーム本体は保持）
+Exec=python3 -c "import os,sys,urllib.parse;p=sys.argv[1];p=urllib.parse.unquote(p[16:] if p.startswith('file://localhost/') else p[7:]) if p.startswith('file://') else p;os.execvp('bash',['bash',os.path.join(os.path.dirname(p),'uninstall_steamos.sh')])" %k
+Icon=edit-delete
+Terminal=false
+Categories=Game;Utility;
+StartupNotify=true

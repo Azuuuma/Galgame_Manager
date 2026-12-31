@@ -1,0 +1,177 @@
+#!/bin/bash
+set -u
+
+# Desktop-mode CuNNy upscaling wrapper adapted from Decky-Galgame-CuNNy
+# for standalone use inside Galgame_Manager (Game Mode removed).
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: cunny-run [<width> <height>] <command...>" >&2
+  exit 1
+fi
+
+EXPLICIT_W=""
+EXPLICIT_H=""
+
+# Support bare "cunny-run <cmd...>" (default) as well as "auto" or explicit "<W> <H>" arguments
+if [ "$1" = "auto" ]; then
+  shift 1
+elif [ "$#" -ge 3 ] && [[ "$1" =~ ^[0-9]+$ ]] && [[ "$2" =~ ^[0-9]+$ ]]; then
+  EXPLICIT_W="$1"
+  EXPLICIT_H="$2"
+  shift 2
+fi
+
+if [ "$#" -lt 1 ]; then
+  echo "Usage: cunny-run [<width> <height>] <command...>" >&2
+  exit 1
+fi
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+if command -v readlink >/dev/null 2>&1; then
+  RESOLVED_PATH="$(readlink -f -- "$SCRIPT_PATH" 2>/dev/null || true)"
+  [ -n "$RESOLVED_PATH" ] && SCRIPT_PATH="$RESOLVED_PATH"
+fi
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+GAMESCOPE_BIN="${CUNNY_GAMESCOPE_BIN:-${SCRIPT_DIR}/gamescope-cunny}"
+RESOLVER_PY="${CUNNY_RESOLVER_PY:-${SCRIPT_DIR}/cunny_resolve.py}"
+
+if [ ! -x "$GAMESCOPE_BIN" ]; then
+  echo "Error: gamescope-cunny not found or not executable at $GAMESCOPE_BIN" >&2
+  exit 1
+fi
+
+# Strip Steam runtime paths from LD_LIBRARY_PATH so host python3 and gamescope-cunny use native SteamOS libs
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+  CLEAN_LD=""
+  IFS=':' read -ra _LD_PARTS <<< "$LD_LIBRARY_PATH"
+  for _p in "${_LD_PARTS[@]}"; do
+    [ -z "$_p" ] && continue
+    case "$_p" in
+      *steam-runtime*|*ubuntu12_32*|*ubuntu12_64*) continue ;;
+    esac
+    CLEAN_LD="${CLEAN_LD:+${CLEAN_LD}:}${_p}"
+  done
+  if [ -n "$CLEAN_LD" ]; then
+    export LD_LIBRARY_PATH="$CLEAN_LD"
+  else
+    unset LD_LIBRARY_PATH
+  fi
+fi
+unset PYTHONHOME PYTHONPATH
+
+# Optional FPS cap via CUNNY_FPS environment variable (unset defaults to 60; 0 or empty = unlimited)
+FPS_LIMIT="60"
+if [ "${CUNNY_FPS+x}" = "x" ]; then
+  if [ "$CUNNY_FPS" = "0" ] || [ -z "$CUNNY_FPS" ]; then
+    FPS_LIMIT=""
+  elif [[ "$CUNNY_FPS" =~ ^[1-9][0-9]*$ ]]; then
+    FPS_LIMIT="${CUNNY_FPS}"
+  fi
+fi
+
+FPS_ENV=()
+FPS_ARGS=()
+if [ -n "$FPS_LIMIT" ]; then
+  DXVK_FPS_CFG="d3d9.maxFrameRate=${FPS_LIMIT};dxgi.maxFrameRate=${FPS_LIMIT}"
+  if [ -n "${DXVK_CONFIG:-}" ]; then
+    FPS_ENV+=("DXVK_CONFIG=${DXVK_CONFIG};${DXVK_FPS_CFG}")
+  else
+    FPS_ENV+=("DXVK_CONFIG=${DXVK_FPS_CFG}")
+  fi
+  FPS_ENV+=("DXVK_FRAME_RATE=${FPS_LIMIT}")
+  FPS_ARGS+=("-r" "$FPS_LIMIT")
+else
+  # Unlimited mode: paint immediately on client commits and avoid forced FIFO VSync throttling
+  FPS_ENV+=(
+    "CUNNY_UNCAPPED=1"
+    "MESA_VK_WSI_PRESENT_MODE=mailbox"
+    "vblank_mode=0"
+  )
+fi
+
+# Resolve global shader model and active desktop display output resolution
+MODEL_LABEL="4x16-NVL"
+FILTER_NAME="cunny-4x16-nvl"
+MODEL_SOURCE="fallback"
+SETTINGS_FILE_USED="none"
+W_OUT="1920"
+H_OUT="1080"
+
+if command -v python3 >/dev/null 2>&1 && [ -f "$RESOLVER_PY" ]; then
+  RESOLVED_INFO="$(python3 "$RESOLVER_PY" resolve 2>/dev/null || true)"
+  if [ -n "$RESOLVED_INFO" ]; then
+    IFS=$'\t' read -r \
+      MODEL_LABEL FILTER_NAME MODEL_SOURCE SETTINGS_FILE_USED \
+      W_OUT H_OUT \
+      <<< "$RESOLVED_INFO"
+  fi
+fi
+
+W_OUT="${W_OUT:-1920}"
+H_OUT="${H_OUT:-1080}"
+
+is_valid_dim() {
+  local w=$(( 10#$1 )) h=$(( 10#$2 ))
+  [ "$w" -ge 320 ] && [ "$w" -le 7680 ] && [ "$h" -ge 240 ] && [ "$h" -le 4320 ]
+}
+
+NESTED_ARGS=()
+NESTED_LOG="auto"
+if [ -n "$EXPLICIT_W" ] && [ -n "$EXPLICIT_H" ] && is_valid_dim "$EXPLICIT_W" "$EXPLICIT_H"; then
+  NESTED_ARGS=("-w" "$(( 10#$EXPLICIT_W ))" "-h" "$(( 10#$EXPLICIT_H ))")
+  NESTED_LOG="$(( 10#$EXPLICIT_W ))x$(( 10#$EXPLICIT_H ))"
+else
+  AUTO_NESTED="${CUNNY_AUTO_NESTED:-}"
+  if [ "$AUTO_NESTED" = "off" ] || [ "$AUTO_NESTED" = "none" ] || [ "$AUTO_NESTED" = "0" ]; then
+    NESTED_LOG="auto(uncapped)"
+  elif [[ "$AUTO_NESTED" =~ ^([0-9]+)x([0-9]+)$ ]] && is_valid_dim "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; then
+    AW=$(( 10#${BASH_REMATCH[1]} ))
+    AH=$(( 10#${BASH_REMATCH[2]} ))
+    NESTED_ARGS=("-w" "$AW" "-h" "$AH")
+    NESTED_LOG="auto(${AW}x${AH})"
+  elif [[ "$W_OUT" =~ ^[0-9]+$ ]] && [[ "$H_OUT" =~ ^[0-9]+$ ]] && { [ "$(( 10#$W_OUT ))" -gt 1280 ] || [ "$(( 10#$H_OUT ))" -gt 800 ]; }; then
+    # Default to 720p nested XWayland virtual display on >800p displays (1080p/2K/4K)
+    # so 720p Galgames render natively for crisp CuNNy upscaling; higher-res titles can set CUNNY_AUTO_NESTED.
+    NESTED_ARGS=("-w" "1280" "-h" "720")
+    NESTED_LOG="auto(1280x720)"
+  fi
+fi
+
+CUNNY_MAX_W="${CUNNY_MAX_INPUT_WIDTH:-1984}"
+CUNNY_MAX_H="${CUNNY_MAX_INPUT_HEIGHT:-1280}"
+if [ "${#NESTED_ARGS[@]}" -eq 4 ]; then
+  REQ_MAX_W=$(( 10#${NESTED_ARGS[1]} + 64 ))
+  REQ_MAX_H=$(( 10#${NESTED_ARGS[3]} + 80 ))
+  [ "$REQ_MAX_W" -gt 3840 ] && REQ_MAX_W=3840
+  [ "$REQ_MAX_H" -gt 2160 ] && REQ_MAX_H=2160
+  [ -z "${CUNNY_MAX_INPUT_WIDTH:-}" ] && [ "$REQ_MAX_W" -gt "$CUNNY_MAX_W" ] && CUNNY_MAX_W="$REQ_MAX_W"
+  [ -z "${CUNNY_MAX_INPUT_HEIGHT:-}" ] && [ "$REQ_MAX_H" -gt "$CUNNY_MAX_H" ] && CUNNY_MAX_H="$REQ_MAX_H"
+fi
+CUNNY_ENV=(
+  "CUNNY_MAX_INPUT_WIDTH=${CUNNY_MAX_W}"
+  "CUNNY_MAX_INPUT_HEIGHT=${CUNNY_MAX_H}"
+  "GAMESCOPE_MANGOAPP_SOCKET_DISABLE=1"
+)
+
+COMMON_GS_ARGS=(
+  ${NESTED_ARGS[@]+"${NESTED_ARGS[@]}"}
+  -W "$W_OUT" -H "$H_OUT"
+  ${FPS_ARGS[@]+"${FPS_ARGS[@]}"}
+  -f --force-composition --disable-color-management
+  --filter "$FILTER_NAME"
+)
+
+LOG_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/Galgame_Manager"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+echo "MODE=desktop MODEL=${MODEL_LABEL} FILTER=${FILTER_NAME} MODEL_SOURCE=${MODEL_SOURCE} SETTINGS_FILE=${SETTINGS_FILE_USED:-none} NESTED=${NESTED_LOG} MAX_IN=${CUNNY_MAX_W}x${CUNNY_MAX_H} AUTO_OUT=${W_OUT}x${H_OUT} FPS=${FPS_LIMIT:-unlimited} SESSION=${XDG_SESSION_TYPE:-unknown} WAYLAND=${WAYLAND_DISPLAY:-none}" > "$LOG_DIR/cunny-run.log" 2>/dev/null || true
+if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  exec env LD_PRELOAD="" ENABLE_GAMESCOPE_WSI=0 \
+    "${CUNNY_ENV[@]}" \
+    ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+    "$GAMESCOPE_BIN" "${COMMON_GS_ARGS[@]}" --backend wayland -- "$@"
+else
+  exec env LD_PRELOAD="" ENABLE_GAMESCOPE_WSI=0 SDL_VIDEODRIVER=x11 \
+    "${CUNNY_ENV[@]}" \
+    ${FPS_ENV[@]+"${FPS_ENV[@]}"} \
+    "$GAMESCOPE_BIN" "${COMMON_GS_ARGS[@]}" --backend sdl -- "$@"
+fi
